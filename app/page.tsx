@@ -1,4 +1,5 @@
 
+
 "use client";
 
 import { useEffect, useRef, useState } from "react";
@@ -10,6 +11,15 @@ type Message = {
   time: string;
   image?: string;
   audio?: string;
+  video?: string;
+  fileData?: string;
+  fileName?: string;
+  fileType?: string;
+  edited?: boolean;
+  pinned?: boolean;
+  forwarded?: boolean;
+  replyTo?: { id: number; text: string; sender: string };
+  reactions?: string[];
 };
 
 type Chat = {
@@ -21,6 +31,7 @@ type Chat = {
   messages: Message[];
   pinned?: boolean;
   archived?: boolean;
+  draft?: string;
 };
 
 type Story = {
@@ -148,6 +159,8 @@ const emojis = [
   "🦋", "🌸", "☁️", "💫", "🌷", "🐱", "🍓", "💌", "🫶",
 ];
 
+const reactionEmojis = ["💜", "❤️", "😂", "🔥", "😍", "👍"];
+
 const backgrounds = [
   { id: "stars", name: "Звёздное небо", icon: "🌌" },
   { id: "purple", name: "Фиолетовый", icon: "💜" },
@@ -164,20 +177,20 @@ function Avatar({
   name: string;
   size?: string;
 }) {
+  const [failed, setFailed] = useState(false);
+
   return (
     <div className={`${size} shrink-0 overflow-hidden rounded-full bg-gradient-to-br from-purple-500 to-fuchsia-800`}>
-      {src ? (
+      {src && !failed ? (
         <img
           src={src}
           alt={name}
           className="h-full w-full object-cover"
-          onError={(event) => {
-            event.currentTarget.style.display = "none";
-          }}
+          onError={() => setFailed(true)}
         />
       ) : (
         <div className="flex h-full w-full items-center justify-center font-bold text-white">
-          {name[0]}
+          {name?.[0] || "?"}
         </div>
       )}
     </div>
@@ -210,13 +223,21 @@ export default function Home() {
   const [showTime, setShowTime] = useState(true);
   const [background, setBackground] = useState("stars");
   const [gift, setGift] = useState("🎁");
-  const [messageSearch, setMessageSearch] = useState("");
+
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [searchResultIds, setSearchResultIds] = useState<number[]>([]);
+  const [draftNotice, setDraftNotice] = useState(false);
 
   const fileInput = useRef<HTMLInputElement>(null);
   const profileInput = useRef<HTMLInputElement>(null);
+  const attachmentInput = useRef<HTMLInputElement>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const audioChunks = useRef<Blob[]>([]);
   const messageArea = useRef<HTMLDivElement>(null);
+  const loaded = useRef(false);
 
   const activeChat = chats.find((chat) => chat.id === activeId);
 
@@ -241,9 +262,11 @@ export default function Home() {
     } catch {
       setNotice("Не удалось загрузить сохранённые настройки.");
     }
+    loaded.current = true;
   }, []);
 
   useEffect(() => {
+    if (!loaded.current) return;
     try {
       localStorage.setItem("moonly-data", JSON.stringify({
         chats, stories, profileName, username, about, avatar, profilePhoto,
@@ -263,6 +286,11 @@ export default function Home() {
       behavior: "smooth",
     });
   }, [activeId, chats]);
+
+  useEffect(() => {
+    const chat = chats.find((item) => item.id === activeId);
+    setMessage(chat?.draft || "");
+  }, [activeId]);
 
   const filteredChats = chats
     .filter((chat) => Boolean(chat.archived) === showArchive)
@@ -293,16 +321,183 @@ export default function Home() {
     );
   }
 
+  function updateMessage(id: number, changes: Partial<Message>) {
+    setChats((previous) =>
+      previous.map((chat) =>
+        chat.id === activeId
+          ? {
+              ...chat,
+              messages: chat.messages.map((item) =>
+                item.id === id ? { ...item, ...changes } : item
+              ),
+            }
+          : chat
+      )
+    );
+  }
+
   function sendMessage() {
     if (!message.trim() || !activeChat) return;
-    addMessage({
-      id: Date.now(),
-      text: message.trim(),
-      mine: true,
-      time: currentTime(),
-    });
+
+    if (editingId !== null) {
+      updateMessage(editingId, {
+        text: message.trim(),
+        edited: true,
+      });
+      setEditingId(null);
+    } else {
+      addMessage({
+        id: Date.now(),
+        text: message.trim(),
+        mine: true,
+        time: currentTime(),
+        replyTo: replyTo
+          ? {
+              id: replyTo.id,
+              text: replyTo.text || "Вложение",
+              sender: replyTo.mine ? "Ты" : activeChat.name,
+            }
+          : undefined,
+      });
+      setReplyTo(null);
+    }
+
     setMessage("");
     setShowEmojis(false);
+    setChats((previous) =>
+      previous.map((chat) =>
+        chat.id === activeId ? { ...chat, draft: "" } : chat
+      )
+    );
+  }
+
+  function editMessage(item: Message) {
+    if (!item.mine || !item.text) return;
+    setMessage(item.text);
+    setEditingId(item.id);
+    setReplyTo(null);
+  }
+
+  function deleteMessage(id: number) {
+    if (!window.confirm("Удалить это сообщение из прототипа?")) return;
+    setChats((previous) =>
+      previous.map((chat) =>
+        chat.id === activeId
+          ? { ...chat, messages: chat.messages.filter((m) => m.id !== id) }
+          : chat
+      )
+    );
+  }
+
+  async function copyMessage(item: Message) {
+    if (!item.text) {
+      setNotice("В этом сообщении нет текста для копирования.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(item.text);
+      setNotice("Сообщение скопировано.");
+    } catch {
+      setNotice("Браузер не разрешил копирование.");
+    }
+  }
+
+  function forwardMessage(item: Message) {
+    const choices = chats.filter((c) => c.id !== activeId);
+    const name = window.prompt(
+      "Введи точное имя чата, куда переслать:\n" +
+      choices.map((c) => c.name).join(", ")
+    );
+    if (!name) return;
+
+    const target = choices.find(
+      (c) => c.name.toLowerCase() === name.trim().toLowerCase()
+    );
+
+    if (!target) {
+      setNotice("Такой чат не найден.");
+      return;
+    }
+
+    const forwarded: Message = {
+      ...item,
+      id: Date.now(),
+      mine: true,
+      time: currentTime(),
+      forwarded: true,
+      pinned: false,
+      reactions: [],
+    };
+
+    setChats((previous) =>
+      previous.map((chat) =>
+        chat.id === target.id
+          ? { ...chat, messages: [...chat.messages, forwarded] }
+          : chat
+      )
+    );
+    setNotice(`Сообщение переслано в чат ${target.name}.`);
+  }
+
+  function toggleMessagePin(item: Message) {
+    updateMessage(item.id, { pinned: !item.pinned });
+  }
+
+  function toggleReaction(item: Message, emoji: string) {
+    const reactions = item.reactions || [];
+    updateMessage(item.id, {
+      reactions: reactions.includes(emoji)
+        ? reactions.filter((r) => r !== emoji)
+        : [...reactions, emoji],
+    });
+  }
+
+  function toggleSelected(id: number) {
+    setSelectedIds((previous) =>
+      previous.includes(id)
+        ? previous.filter((item) => item !== id)
+        : [...previous, id]
+    );
+  }
+
+  function deleteSelected() {
+    if (!selectedIds.length) return;
+    if (!window.confirm(`Удалить ${selectedIds.length} сообщений?`)) return;
+
+    setChats((previous) =>
+      previous.map((chat) =>
+        chat.id === activeId
+          ? {
+              ...chat,
+              messages: chat.messages.filter(
+                (item) => !selectedIds.includes(item.id)
+              ),
+            }
+          : chat
+      )
+    );
+    setSelectedIds([]);
+  }
+
+  function searchMessages() {
+    if (!activeChat) return;
+    const term = window.prompt("Что найти в переписке?");
+    if (!term?.trim()) return;
+
+    const found = activeChat.messages
+      .filter((m) => m.text.toLowerCase().includes(term.toLowerCase()))
+      .map((m) => m.id);
+
+    setSearchTerm(term);
+    setSearchResultIds(found);
+
+    if (found.length) {
+      const first = document.getElementById(`message-${found[0]}`);
+      first?.scrollIntoView({ behavior: "smooth", block: "center" });
+      setNotice(`Найдено сообщений: ${found.length}.`);
+    } else {
+      setNotice("Совпадений не найдено.");
+    }
   }
 
   function readImage(file: File, callback: (result: string) => void) {
@@ -313,27 +508,48 @@ export default function Home() {
     reader.readAsDataURL(file);
   }
 
-  function sendImage(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      setNotice("Можно выбрать только изображение.");
-      return;
-    }
-    if (file.size > 2 * 1024 * 1024) {
-      setNotice("Изображение должно быть не больше 2 МБ.");
-      return;
-    }
-    readImage(file, (image) => {
-      addMessage({
-        id: Date.now(),
-        text: "",
-        mine: true,
-        time: currentTime(),
-        image,
-      });
+  function sendAttachments(event: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files || []);
+    if (!files.length) return;
+
+    files.forEach((file) => {
+      if (file.size > 5 * 1024 * 1024) {
+        setNotice(`${file.name}: файл больше 5 МБ.`);
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result !== "string") return;
+
+        const base = {
+          id: Date.now() + Math.floor(Math.random() * 1000000),
+          text: "",
+          mine: true,
+          time: currentTime(),
+        };
+
+        if (file.type.startsWith("image/")) {
+          addMessage({ ...base, image: reader.result });
+        } else if (file.type.startsWith("video/")) {
+          addMessage({ ...base, video: reader.result });
+        } else {
+          addMessage({
+            ...base,
+            fileData: reader.result,
+            fileName: file.name,
+            fileType: file.type || "application/octet-stream",
+          });
+        }
+      };
+      reader.readAsDataURL(file);
     });
+
     event.target.value = "";
+  }
+
+  function sendImage(event: React.ChangeEvent<HTMLInputElement>) {
+    sendAttachments(event);
   }
 
   function changeProfilePhoto(event: React.ChangeEvent<HTMLInputElement>) {
@@ -472,6 +688,10 @@ export default function Home() {
     setBackground("stars");
     setSearch("");
     setShowArchive(false);
+    setSelectedIds([]);
+    setReplyTo(null);
+    setEditingId(null);
+    setMessage("");
     setModal("");
     localStorage.removeItem("moonly-data");
   }
@@ -550,7 +770,13 @@ export default function Home() {
             {filteredChats.map((chat) => (
               <button
                 key={chat.id}
-                onClick={() => setActiveId(chat.id)}
+                onClick={() => {
+                  setActiveId(chat.id);
+                  setSelectedIds([]);
+                  setReplyTo(null);
+                  setEditingId(null);
+                  setSearchResultIds([]);
+                }}
                 className={`mb-2 flex w-full items-center gap-3 rounded-2xl p-3 text-left ${
                   activeId === chat.id ? "bg-[#48245e]" : "hover:bg-[#2b1937]"
                 }`}
@@ -562,7 +788,7 @@ export default function Home() {
                 <div className="min-w-0 flex-1 max-md:hidden">
                   <p className="font-semibold">{chat.pinned ? "📌 " : ""}{chat.name}</p>
                   <p className="truncate text-xs text-purple-200/60">
-                    {chat.messages[chat.messages.length - 1]?.text || (chat.messages.length ? "Вложение" : "Нет сообщений")}
+                    {chat.draft ? "Черновик: " + chat.draft : chat.messages[chat.messages.length - 1]?.text || (chat.messages.length ? "Вложение" : "Нет сообщений")}
                   </p>
                 </div>
               </button>
@@ -599,13 +825,7 @@ export default function Home() {
                   <p className="text-xs text-purple-300">{activeChat.online ? "В сети" : activeChat.username}</p>
                 </div>
                 <div className="ml-auto flex gap-3 text-xl text-purple-200">
-                  <button title="Поиск сообщений" onClick={() => {
-                    const term = window.prompt("Что найти в переписке?");
-                    if (term) {
-                      const found = activeChat.messages.some((m) => m.text.toLowerCase().includes(term.toLowerCase()));
-                      setNotice(found ? "Сообщение с таким текстом есть в переписке." : "Совпадений не найдено.");
-                    }
-                  }}>⌕</button>
+                  <button title="Поиск сообщений" onClick={searchMessages}>⌕</button>
                   <button title="Информация о чате" onClick={() => setModal("chat")}>ⓘ</button>
                 </div>
               </header>
@@ -618,22 +838,121 @@ export default function Home() {
                 <div className="my-3 text-center">
                   <span className="rounded-full bg-[#291638]/90 px-4 py-2 text-xs text-purple-200">Сегодня</span>
                 </div>
+
+                {activeChat.messages.some((m) => m.pinned) && (
+                  <div className="sticky top-0 z-10 rounded-xl border border-yellow-300/30 bg-[#39274b]/95 p-3 text-sm">
+                    <p className="mb-1 text-xs text-yellow-200">📌 Закреплённые сообщения</p>
+                    {activeChat.messages.filter((m) => m.pinned).map((m) => (
+                      <button
+                        key={m.id}
+                        onClick={() => document.getElementById(`message-${m.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}
+                        className="block w-full truncate text-left"
+                      >
+                        {m.text || "Вложение"}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {selectedIds.length > 0 && (
+                  <div className="sticky top-0 z-20 flex items-center gap-3 rounded-xl bg-[#48245e] p-3 shadow-lg">
+                    <span className="text-sm">Выбрано: {selectedIds.length}</span>
+                    <button onClick={deleteSelected} className="rounded-lg bg-red-700 px-3 py-1 text-sm">Удалить</button>
+                    <button onClick={() => setSelectedIds([])} className="ml-auto text-sm">Отмена</button>
+                  </div>
+                )}
+
                 {activeChat.messages.map((item) => (
-                  <div key={item.id} className={`flex ${item.mine ? "justify-end" : "justify-start"}`}>
-                    <div className={`max-w-[75%] rounded-2xl px-4 py-3 shadow-lg ${
-                      item.mine
-                        ? "rounded-br-sm bg-gradient-to-br from-purple-600 to-fuchsia-700"
-                        : "rounded-bl-sm border border-[#493052] bg-[#291638]/95"
-                    }`}>
-                      {item.image && <img src={item.image} alt="Отправленное изображение" className="mb-2 max-h-64 max-w-full rounded-xl object-contain" />}
-                      {item.audio && (
-                        <div className="min-w-[200px]">
-                          <p className="mb-2 text-sm">🎤 Голосовое сообщение</p>
-                          <audio controls src={item.audio} className="max-w-full" />
-                        </div>
-                      )}
-                      {item.text && <p className="break-words text-sm">{item.text}</p>}
-                      {showTime && <p className="mt-1 text-right text-[10px] text-white/60">{item.time} {item.mine ? "✓✓" : ""}</p>}
+                  <div
+                    id={`message-${item.id}`}
+                    key={item.id}
+                    className={`flex ${item.mine ? "justify-end" : "justify-start"}`}
+                  >
+                    <div className="max-w-[85%]">
+                      <div className={`rounded-2xl px-4 py-3 shadow-lg ${
+                        selectedIds.includes(item.id) ? "ring-2 ring-yellow-300" : ""
+                      } ${
+                        item.mine
+                          ? "rounded-br-sm bg-gradient-to-br from-purple-600 to-fuchsia-700"
+                          : "rounded-bl-sm border border-[#493052] bg-[#291638]/95"
+                      }`}>
+                        {item.forwarded && <p className="mb-1 text-xs text-white/60">↗ Пересланное сообщение</p>}
+
+                        {item.replyTo && (
+                          <div className="mb-2 rounded-lg border-l-2 border-fuchsia-300 bg-black/20 p-2 text-xs">
+                            <p className="font-bold">{item.replyTo.sender}</p>
+                            <p className="truncate">{item.replyTo.text}</p>
+                          </div>
+                        )}
+
+                        {item.image && (
+                          <img src={item.image} alt="Отправленное изображение" className="mb-2 max-h-64 max-w-full rounded-xl object-contain" />
+                        )}
+
+                        {item.video && (
+                          <video src={item.video} controls className="mb-2 max-h-64 max-w-full rounded-xl" />
+                        )}
+
+                        {item.fileData && (
+                          <a
+                            href={item.fileData}
+                            download={item.fileName}
+                            className="mb-2 block rounded-xl bg-black/20 p-3 text-sm underline"
+                          >
+                            📎 {item.fileName}
+                          </a>
+                        )}
+
+                        {item.audio && (
+                          <div className="min-w-[200px]">
+                            <p className="mb-2 text-sm">🎤 Голосовое сообщение</p>
+                            <audio controls src={item.audio} className="max-w-full" />
+                          </div>
+                        )}
+
+                        {item.text && <p className="break-words text-sm">{item.text}</p>}
+
+                        {item.edited && <span className="text-[10px] text-white/50">изменено</span>}
+                        {item.pinned && <p className="mt-1 text-xs text-yellow-200">📌 Закреплено</p>}
+
+                        {item.reactions && item.reactions.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {item.reactions.map((emoji, index) => (
+                              <button
+                                key={`${emoji}-${index}`}
+                                onClick={() => toggleReaction(item, emoji)}
+                                className="rounded-full bg-black/20 px-2 py-1 text-sm"
+                              >
+                                {emoji}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {showTime && (
+                          <p className="mt-1 text-right text-[10px] text-white/60">
+                            {item.time} {item.mine ? "✓✓" : ""}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className={`mt-1 flex flex-wrap gap-2 text-xs text-purple-200 ${item.mine ? "justify-end" : "justify-start"}`}>
+                        <button onClick={() => {
+                          setReplyTo(item);
+                          setEditingId(null);
+                        }} title="Ответить">↩</button>
+                        <button onClick={() => toggleMessagePin(item)} title="Закрепить">📌</button>
+                        <button onClick={() => copyMessage(item)} title="Копировать">📋</button>
+                        <button onClick={() => forwardMessage(item)} title="Переслать">↗</button>
+                        <button onClick={() => toggleSelected(item.id)} title="Выбрать">☑</button>
+                        {item.mine && item.text && (
+                          <button onClick={() => editMessage(item)} title="Редактировать">✏️</button>
+                        )}
+                        <button onClick={() => deleteMessage(item.id)} title="Удалить">🗑</button>
+                        {reactionEmojis.map((emoji) => (
+                          <button key={emoji} onClick={() => toggleReaction(item, emoji)}>{emoji}</button>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -657,23 +976,86 @@ export default function Home() {
               )}
 
               <div className={`border-t ${borderColor} ${panelBg} p-4`}>
+                {replyTo && (
+                  <div className="mb-2 flex items-center justify-between rounded-xl bg-[#48245e] p-3 text-sm">
+                    <span className="truncate">↩ Ответ: {replyTo.text || "Вложение"}</span>
+                    <button onClick={() => setReplyTo(null)}>✕</button>
+                  </div>
+                )}
+
+                {editingId !== null && (
+                  <div className="mb-2 flex items-center justify-between rounded-xl bg-[#48245e] p-3 text-sm">
+                    <span>✏️ Редактирование сообщения</span>
+                    <button onClick={() => {
+                      setEditingId(null);
+                      setMessage("");
+                    }}>Отмена</button>
+                  </div>
+                )}
+
+                {message.trim() && (
+                  <div className="mb-2 text-right text-[11px] text-purple-300">
+                    Черновик сохраняется автоматически
+                  </div>
+                )}
+
                 <div className={`flex items-center gap-2 rounded-2xl border ${borderColor} ${cardBg} p-2`}>
                   <button onClick={() => setShowEmojis((previous) => !previous)} className="px-2 text-xl text-purple-300" title="Смайлики">☺</button>
-                  <button onClick={() => fileInput.current?.click()} className="px-2 text-xl text-purple-300" title="Прикрепить изображение">＋</button>
-                  <input ref={fileInput} type="file" accept="image/*" onChange={sendImage} className="hidden" />
+
+                  <button onClick={() => attachmentInput.current?.click()} className="px-2 text-xl text-purple-300" title="Фото, видео или файл">📎</button>
+                  <input
+                    ref={attachmentInput}
+                    type="file"
+                    accept="image/*,video/*,.pdf,.txt,.doc,.docx,.zip"
+                    multiple
+                    onChange={sendAttachments}
+                    className="hidden"
+                  />
+
+                  <input
+                    ref={fileInput}
+                    type="file"
+                    accept="image/*"
+                    onChange={sendImage}
+                    className="hidden"
+                  />
+
                   <input
                     value={message}
-                    onChange={(event) => setMessage(event.target.value)}
-                    onKeyDown={(event) => { if (event.key === "Enter") sendMessage(); }}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setMessage(value);
+                      setChats((previous) =>
+                        previous.map((chat) =>
+                          chat.id === activeId ? { ...chat, draft: value } : chat
+                        )
+                      );
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault();
+                        sendMessage();
+                      }
+                    }}
                     placeholder="Написать сообщение..."
                     className="min-w-0 flex-1 bg-transparent px-2 py-2 text-sm outline-none placeholder:text-purple-300/50"
                   />
+
                   <button onClick={() => setModal("gift")} title="Подарки" className="px-2 text-xl text-purple-300">🎁</button>
-                  <button onClick={recording ? stopRecording : startRecording} className={`rounded-xl px-3 py-3 font-semibold ${recording ? "bg-red-600 text-white" : "text-purple-300 hover:bg-[#48245e]"}`} title={recording ? "Остановить запись" : "Записать голосовое"}>
+
+                  <button
+                    onClick={recording ? stopRecording : startRecording}
+                    className={`rounded-xl px-3 py-3 font-semibold ${recording ? "bg-red-600 text-white" : "text-purple-300 hover:bg-[#48245e]"}`}
+                    title={recording ? "Остановить запись" : "Записать голосовое"}
+                  >
                     {recording ? "■" : "🎤"}
                   </button>
-                  <button onClick={sendMessage} className="rounded-xl bg-gradient-to-r from-purple-600 to-fuchsia-600 px-5 py-3 font-semibold hover:brightness-110">➤</button>
+
+                  <button onClick={sendMessage} className="rounded-xl bg-gradient-to-r from-purple-600 to-fuchsia-600 px-5 py-3 font-semibold hover:brightness-110">
+                    {editingId !== null ? "✓" : "➤"}
+                  </button>
                 </div>
+
                 {recording && <p className="mt-2 text-center text-sm text-pink-300">Идёт запись. Нажми ■, чтобы отправить голосовое.</p>}
               </div>
             </>
@@ -810,3 +1192,4 @@ export default function Home() {
     </main>
   );
 }
+
