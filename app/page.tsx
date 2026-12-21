@@ -227,9 +227,9 @@ export default function Home() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
-  const [searchTerm, setSearchTerm] = useState("");
-  const [searchResultIds, setSearchResultIds] = useState<number[]>([]);
-  const [draftNotice, setDraftNotice] = useState(false);
+  const [showMessageSearch, setShowMessageSearch] = useState(false);
+  const [messageSearchQuery, setMessageSearchQuery] = useState("");
+  const [messageSearchIndex, setMessageSearchIndex] = useState(0);
 
   const fileInput = useRef<HTMLInputElement>(null);
   const profileInput = useRef<HTMLInputElement>(null);
@@ -240,6 +240,63 @@ export default function Home() {
   const loaded = useRef(false);
 
   const activeChat = chats.find((chat) => chat.id === activeId);
+
+  const messageSearchResults = (activeChat?.messages || []).filter((item) =>
+    messageSearchQuery.trim() &&
+    item.text.toLowerCase().includes(messageSearchQuery.trim().toLowerCase())
+  );
+
+  function goToSearchResult(direction: number) {
+    if (!messageSearchResults.length) return;
+
+    const nextIndex =
+      (messageSearchIndex + direction + messageSearchResults.length) %
+      messageSearchResults.length;
+
+    setMessageSearchIndex(nextIndex);
+
+    const target = messageSearchResults[nextIndex];
+    setTimeout(() => {
+      document.getElementById(`message-${target.id}`)?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    }, 50);
+  }
+
+  function highlightMessageText(text: string, query: string) {
+    if (!query.trim()) return text;
+
+    const lowerText = text.toLowerCase();
+    const lowerQuery = query.trim().toLowerCase();
+    const parts: React.ReactNode[] = [];
+    let start = 0;
+    let index = lowerText.indexOf(lowerQuery);
+
+    while (index !== -1) {
+      if (index > start) {
+        parts.push(text.slice(start, index));
+      }
+
+      parts.push(
+        <mark
+          key={`${index}-${parts.length}`}
+          className="rounded bg-yellow-300 px-1 text-black"
+        >
+          {text.slice(index, index + lowerQuery.length)}
+        </mark>
+      );
+
+      start = index + lowerQuery.length;
+      index = lowerText.indexOf(lowerQuery, start);
+    }
+
+    if (start < text.length) {
+      parts.push(text.slice(start));
+    }
+
+    return parts.length ? parts : text;
+  }
 
   useEffect(() => {
     try {
@@ -291,6 +348,10 @@ export default function Home() {
     const chat = chats.find((item) => item.id === activeId);
     setMessage(chat?.draft || "");
   }, [activeId]);
+
+  useEffect(() => {
+    setMessageSearchIndex(0);
+  }, [messageSearchQuery, activeId]);
 
   const filteredChats = chats
     .filter((chat) => Boolean(chat.archived) === showArchive)
@@ -477,27 +538,6 @@ export default function Home() {
       )
     );
     setSelectedIds([]);
-  }
-
-  function searchMessages() {
-    if (!activeChat) return;
-    const term = window.prompt("Что найти в переписке?");
-    if (!term?.trim()) return;
-
-    const found = activeChat.messages
-      .filter((m) => m.text.toLowerCase().includes(term.toLowerCase()))
-      .map((m) => m.id);
-
-    setSearchTerm(term);
-    setSearchResultIds(found);
-
-    if (found.length) {
-      const first = document.getElementById(`message-${found[0]}`);
-      first?.scrollIntoView({ behavior: "smooth", block: "center" });
-      setNotice(`Найдено сообщений: ${found.length}.`);
-    } else {
-      setNotice("Совпадений не найдено.");
-    }
   }
 
   function readImage(file: File, callback: (result: string) => void) {
@@ -692,6 +732,9 @@ export default function Home() {
     setReplyTo(null);
     setEditingId(null);
     setMessage("");
+    setShowMessageSearch(false);
+    setMessageSearchQuery("");
+    setMessageSearchIndex(0);
     setModal("");
     localStorage.removeItem("moonly-data");
   }
@@ -775,7 +818,9 @@ export default function Home() {
                   setSelectedIds([]);
                   setReplyTo(null);
                   setEditingId(null);
-                  setSearchResultIds([]);
+                  setShowMessageSearch(false);
+                  setMessageSearchQuery("");
+                  setMessageSearchIndex(0);
                 }}
                 className={`mb-2 flex w-full items-center gap-3 rounded-2xl p-3 text-left ${
                   activeId === chat.id ? "bg-[#48245e]" : "hover:bg-[#2b1937]"
@@ -825,10 +870,83 @@ export default function Home() {
                   <p className="text-xs text-purple-300">{activeChat.online ? "В сети" : activeChat.username}</p>
                 </div>
                 <div className="ml-auto flex gap-3 text-xl text-purple-200">
-                  <button title="Поиск сообщений" onClick={searchMessages}>⌕</button>
+                  <button
+                    title="Поиск сообщений"
+                    onClick={() => {
+                      setShowMessageSearch((previous) => !previous);
+                      setMessageSearchQuery("");
+                      setMessageSearchIndex(0);
+                    }}
+                  >
+                    ⌕
+                  </button>
                   <button title="Информация о чате" onClick={() => setModal("chat")}>ⓘ</button>
                 </div>
               </header>
+
+              {showMessageSearch && (
+                <div className={`border-b ${borderColor} ${panelBg} p-3`}>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xl text-purple-300">⌕</span>
+                    <input
+                      autoFocus
+                      value={messageSearchQuery}
+                      onChange={(event) => {
+                        setMessageSearchQuery(event.target.value);
+                        setMessageSearchIndex(0);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && messageSearchResults.length) {
+                          goToSearchResult(1);
+                        }
+                        if (event.key === "Escape") {
+                          setShowMessageSearch(false);
+                          setMessageSearchQuery("");
+                        }
+                      }}
+                      placeholder="Найти сообщение..."
+                      className={`min-w-0 flex-1 rounded-xl ${cardBg} px-3 py-2 text-sm outline-none placeholder:text-purple-300/50 focus:ring-1 focus:ring-purple-400`}
+                    />
+                    <span className="whitespace-nowrap text-xs text-purple-300">
+                      {messageSearchQuery.trim()
+                        ? `${messageSearchResults.length ? messageSearchIndex + 1 : 0} / ${messageSearchResults.length}`
+                        : "Поиск"}
+                    </span>
+                    <button
+                      disabled={!messageSearchResults.length}
+                      onClick={() => goToSearchResult(-1)}
+                      className="rounded-lg px-2 py-2 text-purple-200 hover:bg-[#48245e] disabled:opacity-30"
+                      title="Предыдущий результат"
+                    >
+                      ↑
+                    </button>
+                    <button
+                      disabled={!messageSearchResults.length}
+                      onClick={() => goToSearchResult(1)}
+                      className="rounded-lg px-2 py-2 text-purple-200 hover:bg-[#48245e] disabled:opacity-30"
+                      title="Следующий результат"
+                    >
+                      ↓
+                    </button>
+                    <button
+                      onClick={() => {
+                        setShowMessageSearch(false);
+                        setMessageSearchQuery("");
+                        setMessageSearchIndex(0);
+                      }}
+                      className="rounded-lg px-2 py-2 text-purple-300 hover:bg-[#48245e]"
+                      title="Закрыть поиск"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  {messageSearchQuery.trim() && messageSearchResults.length === 0 && (
+                    <p className="mt-2 pl-8 text-xs text-pink-300">
+                      Совпадений не найдено.
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div
                 ref={messageArea}
@@ -862,100 +980,112 @@ export default function Home() {
                   </div>
                 )}
 
-                {activeChat.messages.map((item) => (
-                  <div
-                    id={`message-${item.id}`}
-                    key={item.id}
-                    className={`flex ${item.mine ? "justify-end" : "justify-start"}`}
-                  >
-                    <div className="max-w-[85%]">
-                      <div className={`rounded-2xl px-4 py-3 shadow-lg ${
-                        selectedIds.includes(item.id) ? "ring-2 ring-yellow-300" : ""
-                      } ${
-                        item.mine
-                          ? "rounded-br-sm bg-gradient-to-br from-purple-600 to-fuchsia-700"
-                          : "rounded-bl-sm border border-[#493052] bg-[#291638]/95"
-                      }`}>
-                        {item.forwarded && <p className="mb-1 text-xs text-white/60">↗ Пересланное сообщение</p>}
+                {activeChat.messages.map((item) => {
+                  const isSearchMatch =
+                    messageSearchQuery.trim() &&
+                    item.text.toLowerCase().includes(messageSearchQuery.trim().toLowerCase());
 
-                        {item.replyTo && (
-                          <div className="mb-2 rounded-lg border-l-2 border-fuchsia-300 bg-black/20 p-2 text-xs">
-                            <p className="font-bold">{item.replyTo.sender}</p>
-                            <p className="truncate">{item.replyTo.text}</p>
-                          </div>
-                        )}
+                  return (
+                    <div
+                      id={`message-${item.id}`}
+                      key={item.id}
+                      className={`flex ${item.mine ? "justify-end" : "justify-start"}`}
+                    >
+                      <div className="max-w-[85%]">
+                        <div className={`rounded-2xl px-4 py-3 shadow-lg ${
+                          selectedIds.includes(item.id) ? "ring-2 ring-yellow-300" : ""
+                        } ${
+                          isSearchMatch ? "ring-2 ring-yellow-300/80" : ""
+                        } ${
+                          item.mine
+                            ? "rounded-br-sm bg-gradient-to-br from-purple-600 to-fuchsia-700"
+                            : "rounded-bl-sm border border-[#493052] bg-[#291638]/95"
+                        }`}>
+                          {item.forwarded && <p className="mb-1 text-xs text-white/60">↗ Пересланное сообщение</p>}
 
-                        {item.image && (
-                          <img src={item.image} alt="Отправленное изображение" className="mb-2 max-h-64 max-w-full rounded-xl object-contain" />
-                        )}
+                          {item.replyTo && (
+                            <div className="mb-2 rounded-lg border-l-2 border-fuchsia-300 bg-black/20 p-2 text-xs">
+                              <p className="font-bold">{item.replyTo.sender}</p>
+                              <p className="truncate">{item.replyTo.text}</p>
+                            </div>
+                          )}
 
-                        {item.video && (
-                          <video src={item.video} controls className="mb-2 max-h-64 max-w-full rounded-xl" />
-                        )}
+                          {item.image && (
+                            <img src={item.image} alt="Отправленное изображение" className="mb-2 max-h-64 max-w-full rounded-xl object-contain" />
+                          )}
 
-                        {item.fileData && (
-                          <a
-                            href={item.fileData}
-                            download={item.fileName}
-                            className="mb-2 block rounded-xl bg-black/20 p-3 text-sm underline"
-                          >
-                            📎 {item.fileName}
-                          </a>
-                        )}
+                          {item.video && (
+                            <video src={item.video} controls className="mb-2 max-h-64 max-w-full rounded-xl" />
+                          )}
 
-                        {item.audio && (
-                          <div className="min-w-[200px]">
-                            <p className="mb-2 text-sm">🎤 Голосовое сообщение</p>
-                            <audio controls src={item.audio} className="max-w-full" />
-                          </div>
-                        )}
+                          {item.fileData && (
+                            <a
+                              href={item.fileData}
+                              download={item.fileName}
+                              className="mb-2 block rounded-xl bg-black/20 p-3 text-sm underline"
+                            >
+                              📎 {item.fileName}
+                            </a>
+                          )}
 
-                        {item.text && <p className="break-words text-sm">{item.text}</p>}
+                          {item.audio && (
+                            <div className="min-w-[200px]">
+                              <p className="mb-2 text-sm">🎤 Голосовое сообщение</p>
+                              <audio controls src={item.audio} className="max-w-full" />
+                            </div>
+                          )}
 
-                        {item.edited && <span className="text-[10px] text-white/50">изменено</span>}
-                        {item.pinned && <p className="mt-1 text-xs text-yellow-200">📌 Закреплено</p>}
+                          {item.text && (
+                            <p className="break-words text-sm">
+                              {highlightMessageText(item.text, messageSearchQuery)}
+                            </p>
+                          )}
 
-                        {item.reactions && item.reactions.length > 0 && (
-                          <div className="mt-2 flex flex-wrap gap-1">
-                            {item.reactions.map((emoji, index) => (
-                              <button
-                                key={`${emoji}-${index}`}
-                                onClick={() => toggleReaction(item, emoji)}
-                                className="rounded-full bg-black/20 px-2 py-1 text-sm"
-                              >
-                                {emoji}
-                              </button>
-                            ))}
-                          </div>
-                        )}
+                          {item.edited && <span className="text-[10px] text-white/50">изменено</span>}
+                          {item.pinned && <p className="mt-1 text-xs text-yellow-200">📌 Закреплено</p>}
 
-                        {showTime && (
-                          <p className="mt-1 text-right text-[10px] text-white/60">
-                            {item.time} {item.mine ? "✓✓" : ""}
-                          </p>
-                        )}
-                      </div>
+                          {item.reactions && item.reactions.length > 0 && (
+                            <div className="mt-2 flex flex-wrap gap-1">
+                              {item.reactions.map((emoji, index) => (
+                                <button
+                                  key={`${emoji}-${index}`}
+                                  onClick={() => toggleReaction(item, emoji)}
+                                  className="rounded-full bg-black/20 px-2 py-1 text-sm"
+                                >
+                                  {emoji}
+                                </button>
+                              ))}
+                            </div>
+                          )}
 
-                      <div className={`mt-1 flex flex-wrap gap-2 text-xs text-purple-200 ${item.mine ? "justify-end" : "justify-start"}`}>
-                        <button onClick={() => {
-                          setReplyTo(item);
-                          setEditingId(null);
-                        }} title="Ответить">↩</button>
-                        <button onClick={() => toggleMessagePin(item)} title="Закрепить">📌</button>
-                        <button onClick={() => copyMessage(item)} title="Копировать">📋</button>
-                        <button onClick={() => forwardMessage(item)} title="Переслать">↗</button>
-                        <button onClick={() => toggleSelected(item.id)} title="Выбрать">☑</button>
-                        {item.mine && item.text && (
-                          <button onClick={() => editMessage(item)} title="Редактировать">✏️</button>
-                        )}
-                        <button onClick={() => deleteMessage(item.id)} title="Удалить">🗑</button>
-                        {reactionEmojis.map((emoji) => (
-                          <button key={emoji} onClick={() => toggleReaction(item, emoji)}>{emoji}</button>
-                        ))}
+                          {showTime && (
+                            <p className="mt-1 text-right text-[10px] text-white/60">
+                              {item.time} {item.mine ? "✓✓" : ""}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className={`mt-1 flex flex-wrap gap-2 text-xs text-purple-200 ${item.mine ? "justify-end" : "justify-start"}`}>
+                          <button onClick={() => {
+                            setReplyTo(item);
+                            setEditingId(null);
+                          }} title="Ответить">↩</button>
+                          <button onClick={() => toggleMessagePin(item)} title="Закрепить">📌</button>
+                          <button onClick={() => copyMessage(item)} title="Копировать">📋</button>
+                          <button onClick={() => forwardMessage(item)} title="Переслать">↗</button>
+                          <button onClick={() => toggleSelected(item.id)} title="Выбрать">☑</button>
+                          {item.mine && item.text && (
+                            <button onClick={() => editMessage(item)} title="Редактировать">✏️</button>
+                          )}
+                          <button onClick={() => deleteMessage(item.id)} title="Удалить">🗑</button>
+                          {reactionEmojis.map((emoji) => (
+                            <button key={emoji} onClick={() => toggleReaction(item, emoji)}>{emoji}</button>
+                          ))}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               {notice && (
@@ -1192,4 +1322,3 @@ export default function Home() {
     </main>
   );
 }
-
